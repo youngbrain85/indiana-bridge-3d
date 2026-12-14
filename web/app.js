@@ -18,7 +18,7 @@
   // Deep links: #bridge/<id>[/<mode>[/<page>]]. The old Data link (/data) opens Inspection data.
   const MODE_SLUG={model:'model',drawings:'drawings',analysis:'analysis',inspection:'inspection'},SLUG_MODE={model:'model',drawings:'drawings',analysis:'analysis',inspection:'inspection',data:'inspection'};
   const workspaceHash=()=>'#bridge/'+data.id+(workspaceMode==='model'?'':'/'+MODE_SLUG[workspaceMode])+(workspaceMode==='drawings'?'/'+drawingPage:'');
-  let map,stateBounds,counties,countyLabels,markers,roads,roadTimer,filtered=[],drawingPage=1,drawingRequest=0;
+  let sideCurrent=null,map,stateBounds,counties,countyLabels,markers,roads,roadTimer,filtered=[],drawingPage=1,drawingRequest=0;
   // Each screen has one h1: the list title on the map, the bridge name in the top bar in a workspace.
   function titleTag(tag){const old=$('bridgeTitle');if(old.tagName===tag.toUpperCase())return;const n=document.createElement(tag);n.id='bridgeTitle';n.className='bridge-title';n.textContent=old.textContent;old.replaceWith(n);}
   async function api(path,options){const r=await fetch(path,options);if(!r.ok)throw Error('Could not load data ('+r.status+').');return r.json();}
@@ -40,6 +40,9 @@
     if(e.key==='Escape'&&ready&&selected.length)selectParts([]);
   });
   async function init(){catalog=await api('/api/catalog');$('stats').textContent=catalog.summary.bridges+' bridges · '+workspaceBridges().length+' with a 3D workspace · '+fmt(catalog.summary.components)+' components';
+    $('brandSub').textContent=catalog.summary.bridges+' crossings · '+new Set(catalog.bridges.map(b=>b.county)).size+' counties';
+    renderKpis();renderSideList();renderFeatured();renderGallery();
+    $('menuButton').onclick=()=>setSide(!$('side').classList.contains('open'));
     for(const name of [...new Set(catalog.bridges.map(b=>b.county))].sort()){const o=el('option','',name);o.value=name;$('countyFilter').append(o);}
     ['bridgeSearch','countyFilter','statusFilter'].forEach(id=>$(id).addEventListener('input',filterCatalog));
     for(const b of workspaceBridges()){const option=el('option','',b.name);option.value=b.id;$('bridgeSelect').append(option);}
@@ -59,14 +62,35 @@
       if(b.workspace_enabled){const img=el('img','thumb');img.src=b.thumbnail_url;img.alt='';img.loading='lazy';card.append(img);}else card.append(el('span','thumb thumb-empty'));
       card.append(info);$('bridgeList').append(card);
     }
-    if(map)drawMarkers();
+    renderSideList();if(map)drawMarkers();
   }
-  // Width the floating list covers on the map's left edge (0 when the list stacks under the map).
-  const listInset=()=>innerWidth<=900?0:document.querySelector('.catalog').offsetWidth+24;
+  // Structural family of a bridge, for the side list and the 3D model gallery.
+  const FAMILIES=['Steel girder','Concrete girder','Concrete slab','Arch and truss'];
+  const familyOf=b=>{const t=(b.structure_type||'').toLowerCase();return /truss|arch/.test(t)?'Arch and truss':/steel/.test(t)?'Steel girder':/slab/.test(t)?'Concrete slab':'Concrete girder';};
+  const byFamily=list=>FAMILIES.map(f=>[f,list.filter(b=>familyOf(b)===f)]).filter(([,l])=>l.length);
+  const statusMark=b=>{const m=el('span','st '+(b.workspace_enabled?b.detail_status:'map-only'));m.title=b.workspace_enabled?(b.detail_status==='complete'?'Exterior details complete':'More detail needed'):'Map only';return m;};
+  function renderKpis(){const ws=workspaceBridges(),pages=catalog.bridges.reduce((n,b)=>n+(b.drawing_pages||0),0),complete=ws.filter(b=>b.detail_status==='complete').length;
+    const items=[['Bridges',catalog.summary.bridges,'','In the collection'],['3D workspaces',ws.length,'','Models, drawings and analysis'],['Components',fmt(catalog.summary.components),'','Selectable model parts'],['Drawing pages',fmt(pages),'','Plan sets and review binders'],['Exterior complete',complete,'of '+ws.length,'Others need more detail']];
+    $('kpis').replaceChildren(...items.map(([label,value,unit,sub])=>{const d=el('div');const v=el('dd','v',String(value));if(unit)v.append(el('small','',unit));d.append(el('dt','l',label),v,el('dd','s',sub));return d;}));}
+  function renderSideList(){const q=$('bridgeSearch').value.trim().toLowerCase(),current=sideCurrent;
+    const list=workspaceBridges().filter(b=>!q||[b.name,b.structure_id,b.county,b.waterway,b.designation].join(' ').toLowerCase().includes(q));$('sideList').replaceChildren();
+    for(const [family,items] of byFamily(list)){const head=el('div','bg');head.append(el('span','',family),el('span','',items.length));$('sideList').append(head);
+      for(const b of items){const a=el('a');a.href=bridgeLink(b);a.dataset.bridge=b.id;a.title=b.name+' · '+b.county+' County';if(b.id===current)a.setAttribute('aria-current','page');a.append(statusMark(b),el('span','nm',b.name),el('span','sc',fmt(b.component_count)));a.onclick=()=>setSide(false);$('sideList').append(a);}}
+    if(!list.length)$('sideList').append(el('p','empty side-empty','No bridges match.'));}
+  // A model card: thumbnail, name, status, county and type, then the size of the model.
+  function modelCard(b,cls){const a=el('a',cls);a.href=bridgeLink(b);const img=el('img','th');img.src=b.thumbnail_url;img.alt='';img.loading='lazy';const body=el('div','fb'),head=el('div','fh');head.append(statusMark(b),el('b','',b.name));
+    body.append(head,el('p','fm',b.county+' County · '+b.structure_type),el('p','ff',fmt(b.component_count)+' components · '+fmt(b.drawing_pages||0)+' drawing pages'+(b.spans?' · '+b.spans+' spans':'')));a.append(img,body);return a;}
+  function renderFeatured(){const ws=workspaceBridges(),pick=[...ws.filter(b=>b.detail_status==='complete'),...ws.filter(b=>b.detail_status!=='complete').sort((a,b)=>b.component_count-a.component_count)].slice(0,3);$('featured').replaceChildren(...pick.map(b=>modelCard(b,'feat')));}
+  function renderGallery(){const ws=workspaceBridges();$('modelsLead').textContent=ws.length+' bridges with a 3D workspace, grouped by structure. Open one for its components, drawings, analysis and inspection data.';$('gallery').replaceChildren();
+    for(const [family,items] of byFamily(ws)){const h=el('h2','gal-head');h.append(family+' ',el('span','',items.length));const grid=el('div','gal');grid.append(...items.map(b=>modelCard(b,'gal-card')));$('gallery').append(h,grid);}}
+  function setSide(open){$('side').classList.toggle('open',open);$('menuButton').setAttribute('aria-expanded',String(open));}
+  function markNav(screen){document.querySelectorAll('[data-nav]').forEach(a=>{if(a.dataset.nav===screen)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});}
+  // The list sits in its own card beside the map, so nothing covers the map's edge.
+  const listInset=()=>0;
   async function initMap(){const [states,countyData]=await Promise.all([api('/map/states.json'),api('/map/counties.json')]);
     map=L.map('map',{minZoom:5,maxZoom:19,zoomSnap:.25,preferCanvas:true,maxBoundsViscosity:1,zoomControl:false});L.control.zoom({position:'topright'}).addTo(map);
     map.attributionControl.setPrefix('Leaflet');map.attributionControl.addAttribution('U.S. Census Bureau · Boundaries');
-    // Map colours come from the CSS tokens so the map follows the light/dark theme.
+    // Map colours come from the CSS tokens.
     const token=name=>getComputedStyle(document.documentElement).getPropertyValue(name).trim();
     const state=states.features.find(f=>f.properties.STATE==='18');const outline=L.geoJSON(state,{interactive:false,style:{color:token('--map-outline'),weight:2.4,fill:false}}).addTo(map);stateBounds=outline.getBounds();map.setMaxBounds(stateBounds.pad(.4));
     map.createPane('stateMask');map.getPane('stateMask').style.zIndex=350;map.getPane('stateMask').style.pointerEvents='none';
@@ -75,11 +99,10 @@
     const countyStyle=f=>({color:token('--map-county'),weight:1.2,fillColor:token('--map-county-fill'),fillOpacity:catalog.bridges.some(b=>b.county===countyName(f.properties.NAME))?.15:0});
     counties=L.geoJSON(countyData,{style:countyStyle,onEachFeature:(f,l)=>l.bindTooltip(f.properties.NAME,{sticky:true})}).addTo(map);
     countyLabels=L.layerGroup().addTo(map);markers=L.layerGroup().addTo(map);
-    matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{outline.setStyle({color:token('--map-outline')});mask.setStyle({fillColor:token('--map-ground')});counties.setStyle(countyStyle);});
     function labels(){countyLabels.clearLayers();if(!$('countyToggle').checked)return;const occupied=[];for(const f of countyData.features){const p=f.properties;const active=catalog.bridges.some(b=>b.county===countyName(p.NAME));if(map.getZoom()<8.5&&!active)continue;const ll=L.latLng(Number(p.INTPTLAT),Number(p.INTPTLON));if(!map.getBounds().contains(ll))continue;const pos=map.latLngToContainerPoint(ll);if(occupied.some(q=>Math.abs(pos.x-q.x)<62&&Math.abs(pos.y-q.y)<19))continue;occupied.push(pos);const n=el('span','county-label',countyName(p.NAME));L.marker(ll,{icon:L.divIcon({html:n,className:'',iconSize:[80,16],iconAnchor:[40,8]}),interactive:false}).addTo(countyLabels);}}
     // Panning translates every marker equally; only zooming changes the cluster distances.
     map.on('zoomend moveend',event=>{labels();if(event.type==='zoomend')drawMarkers();if(roads)roads.setParams({layers:roadLayers()});});
-    $('fitState').onclick=()=>{map.closePopup();map.fitBounds(stateBounds,{paddingTopLeft:innerWidth<=900?[30,60]:[listInset()+40,64],paddingBottomRight:innerWidth<=900?[30,90]:[60,96],animate:false});};
+    $('fitState').onclick=()=>{map.closePopup();map.fitBounds(stateBounds,{paddingTopLeft:innerWidth<=900?[20,56]:[30,56],paddingBottomRight:innerWidth<=900?[20,30]:[30,30],animate:false});};
     $('fitResults').onclick=()=>{map.closePopup();if(filtered.length)map.fitBounds(L.latLngBounds(filtered.map(b=>[b.latitude,b.longitude])),{paddingTopLeft:[listInset()+60,80],paddingBottomRight:[60,100],maxZoom:filtered.length===1?15:10,animate:false});};
     $('roadsToggle').onchange=setRoads;$('countyToggle').onchange=()=>{if($('countyToggle').checked)counties.addTo(map);else counties.remove();labels();};
     $('fitState').click();setRoads();drawMarkers();labels();L.control.scale({imperial:false}).addTo(map);
@@ -106,11 +129,13 @@
     if(match){workspaceMode=SLUG_MODE[match[2]||'model'];drawingPage=match[3]?Number(match[3]):1;}
     const seq=++request;window.bridgeAnalysis.reset();detailAbort?.abort();$('globalError').hidden=true;returnMode=null;railFor=null;shownMode=null;modelView=null;cameraTask=null;
     if(match&&catalog.bridges.some(b=>b.id===match[1]&&!b.workspace_enabled)){history.replaceState(null,'','#map/'+match[1]);match=null;}
-    if(!match){$('mapView').hidden=false;$('detailView').hidden=true;ready=false;viewer?.cancel();window.bridgeDefects?.detach();$('inspectLink').hidden=true;document.body.dataset.screen='map';document.title='Indiana Bridge 3D';titleTag('span');$('crumb').hidden=true;$('modes').hidden=true;$('modelDownload').hidden=true;$('csvDownload').hidden=true;const focus=catalog.bridges.find(b=>location.hash==='#map/'+b.id);if(focus){['bridgeSearch','countyFilter','statusFilter'].forEach(id=>$(id).value='');filterCatalog();}requestAnimationFrame(()=>{if(seq!==request)return;map?.invalidateSize();if(focus)focusBridge(focus);});return;}
-    const bid=match[1];$('mapView').hidden=true;$('detailView').hidden=false;ready=false;selected=[];data=null;viewer?.cancel();window.bridgeDefects?.detach();$('inspectLink').hidden=true;$('defectsToggle').hidden=true;$('memberTree').replaceChildren();$('inspector').replaceChildren();titleTag('h1');$('bridgeTitle').textContent=catalog.bridges.find(b=>b.id===bid)?.name||'Loading bridge…';$('crumb').hidden=false;$('modes').hidden=false;$('detailBadge').replaceChildren();$('modelDownload').removeAttribute('href');$('modelDownload').hidden=true;$('csvDownload').hidden=true;$('partSearch').value='';$('viewerStatus').hidden=false;$('viewerStatus').textContent='Loading bridge data…';$('partCount').textContent='';$('visibleCount').textContent='';mobilePane('inspector');
-    activeCategory=null;document.body.dataset.screen='review';document.body.dataset.mode=workspaceMode;$('bridgeSelect').value=bid;
+    setSide(false);if(!match)sideCurrent=null;
+    if(!match&&location.hash==='#models'){$('mapView').hidden=true;$('modelsView').hidden=false;$('detailView').hidden=true;ready=false;viewer?.cancel();window.bridgeDefects?.detach();$('inspectLink').hidden=true;document.body.dataset.screen='models';markNav('models');document.title='3D models · Indiana Bridge 3D';titleTag('span');$('crumb').hidden=true;$('modes').hidden=true;$('modelDownload').hidden=true;$('csvDownload').hidden=true;renderSideList();$('main').scrollTop=0;return;}
+    if(!match){$('mapView').hidden=false;$('modelsView').hidden=true;$('detailView').hidden=true;markNav('map');renderSideList();ready=false;viewer?.cancel();window.bridgeDefects?.detach();$('inspectLink').hidden=true;document.body.dataset.screen='map';document.title='Indiana Bridge 3D';titleTag('span');$('crumb').hidden=true;$('modes').hidden=true;$('modelDownload').hidden=true;$('csvDownload').hidden=true;const focus=catalog.bridges.find(b=>location.hash==='#map/'+b.id);if(focus){['bridgeSearch','countyFilter','statusFilter'].forEach(id=>$(id).value='');filterCatalog();}requestAnimationFrame(()=>{if(seq!==request)return;$('main').scrollTop=0;map?.invalidateSize();if(focus)focusBridge(focus);});return;}
+    const bid=match[1];$('mapView').hidden=true;$('modelsView').hidden=true;$('detailView').hidden=false;markNav(null);ready=false;selected=[];data=null;viewer?.cancel();window.bridgeDefects?.detach();$('inspectLink').hidden=true;$('defectsToggle').hidden=true;$('memberTree').replaceChildren();$('inspector').replaceChildren();titleTag('h1');$('bridgeTitle').textContent=catalog.bridges.find(b=>b.id===bid)?.name||'Loading bridge…';$('crumb').hidden=false;$('modes').hidden=false;$('detailBadge').replaceChildren();$('modelDownload').removeAttribute('href');$('modelDownload').hidden=true;$('csvDownload').hidden=true;$('partSearch').value='';$('viewerStatus').hidden=false;$('viewerStatus').textContent='Loading bridge data…';$('partCount').textContent='';$('visibleCount').textContent='';mobilePane('inspector');
+    activeCategory=null;document.body.dataset.screen='review';document.body.dataset.mode=workspaceMode;$('bridgeSelect').value=bid;sideCurrent=bid;renderSideList();
     detailAbort=new AbortController();try{const result=await api('/api/bridges/'+bid,{signal:detailAbort.signal});if(seq!==request)return;data=result;$('bridgeTitle').textContent=data.name;document.title=data.name+' · Indiana Bridge 3D';$('detailBadge').append(badge(data));$('modelDownload').href=data.model.url;$('modelDownload').download=bid+'.glb';$('modelDownload').hidden=false;$('csvDownload').href='/export/'+bid+'.csv';$('csvDownload').hidden=false;$('partCount').textContent=fmt(data.parts.length);prepareWorkspace();renderTree();tab='properties';setTab(tab);$('deckOpacity').value=100;$('opacityValue').textContent='100%';$('clipEnabled').checked=false;$('clipPosition').value=100;$('clipPosition').disabled=true;$('clipPosition').hidden=true;
-      if(!viewer){viewer=new window.BridgeViewer($('canvasHost'),id=>selectParts([id]),state=>{$('visibleCount').textContent=fmt(state.visible)+' / '+fmt(state.total)+' visible';$('clearIsolation').hidden=!state.isolated;});viewer.setTerrain(terrainOn);viewer.onDefect=id=>window.bridgeDefects?.select(id,false);}
+      if(!viewer){viewer=new window.BridgeViewer($('canvasHost'),id=>selectParts([id]),state=>{$('visibleCount').textContent=fmt(state.visible)+' / '+fmt(state.total)+' visible';$('clearIsolation').hidden=!state.isolated;});viewer.scene.background?.set?.(getComputedStyle(document.documentElement).getPropertyValue('--canvas').trim()||'#eef1f5');viewer.setTerrain(terrainOn);viewer.onDefect=id=>window.bridgeDefects?.select(id,false);}
       const success=await viewer.load(data,text=>{if(seq===request)$('viewerStatus').textContent=text;});if(!success||seq!==request)return;ready=true;syncTerrain();window.bridgeDefects?.attach(data,viewer,{selectParts:(ids,label)=>selectParts(ids,label,false),refresh:()=>renderInspector(),openModel:task=>{cameraTask=task;returnMode=null;openWorkspace('model');}});$('viewerStatus').hidden=true;renderCategoryChips();renderTree();renderInspector();activateWorkspace();document.querySelectorAll('[data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view==='iso'));
       if(new URLSearchParams(location.search).get('fem')==='1')openWorkspace('analysis');
     }catch(e){if(e.name==='AbortError'||seq!==request)return;$('viewerStatus').textContent=e.message;error(e.message);}
